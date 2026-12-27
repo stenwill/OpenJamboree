@@ -25,6 +25,8 @@ static struct {
   bool (*button)(SDL_Gamepad*,int);
   i16 (*axis)(SDL_Gamepad*,int);
   const char* (*name)(u32);   /* optional, for the log */
+  bool (*rumble)(SDL_Gamepad*,u16,u16,u32);           /* SDL_RumbleGamepad, optional */
+  bool (*rumble_triggers)(SDL_Gamepad*,u16,u16,u32);  /* SDL_RumbleGamepadTriggers, optional */
 } sdl;
 
 static HMODULE sdl_gamepad_library(void){
@@ -42,7 +44,11 @@ static HMODULE sdl_gamepad_library(void){
   return dll;
 }
 
+static PMutex g_pad_lock;   /* pads[] is shared between the input thread and the hid IPC (rumble) thread */
+static int g_pad_lock_ready;
+
 void win_gamepads_init(void){
+  pm_init(&g_pad_lock); g_pad_lock_ready=1;
   HMODULE dll=sdl_gamepad_library();
   if(!dll) return;
 #define SDL_LOAD(field,name) do { sdl.field=(void*)GetProcAddress(dll,name); if(!sdl.field) goto failed; } while(0)
@@ -60,6 +66,8 @@ void win_gamepads_init(void){
   SDL_LOAD(axis,"SDL_GetGamepadAxis");
 #undef SDL_LOAD
   sdl.name=(void*)GetProcAddress(dll,"SDL_GetGamepadNameForID");
+  sdl.rumble=(void*)GetProcAddress(dll,"SDL_RumbleGamepad");
+  sdl.rumble_triggers=(void*)GetProcAddress(dll,"SDL_RumbleGamepadTriggers");
   /* Win32 owns the window, so SDL has no window focus of its own. Polling is
      gated by the Win32 window's focus and is disabled for background tests. */
   sdl.hint("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS","1");
@@ -89,19 +97,46 @@ static void scan_gamepads(void){
   if(!ids) return;
   for(int i=0;i<count;i++){
     int existing=0, free_slot=-1;
+    pm_lock(&g_pad_lock);
     for(int slot=0;slot<WIN_PAD_PLAYERS;slot++){
       if(pads[slot].pad && pads[slot].id==ids[i]) existing=1;
       if(!pads[slot].pad && free_slot<0) free_slot=slot;
     }
+    pm_unlock(&g_pad_lock);
     if(existing || free_slot<0) continue;
     SDL_Gamepad* gamepad=sdl.open(ids[i]);
     if(!gamepad) continue;
     int type=sdl.type(ids[i]);
-    pads[free_slot]=(WinPad){.pad=gamepad,.id=ids[i],.nintendo=type>=SWITCH_PRO && type<=SWITCH_JOYCON_PAIR};
-    const char* nm= sdl.name? sdl.name(ids[i]) : NULL;
-    LOG("input: gamepad \"%s\" connected: player %d\n",nm? nm : "?",free_slot+1);
+    int took=0;
+    pm_lock(&g_pad_lock);
+    if(!pads[free_slot].pad){
+      pads[free_slot]=(WinPad){.pad=gamepad,.id=ids[i],.nintendo=type>=SWITCH_PRO && type<=SWITCH_JOYCON_PAIR};
+      const char* nm= sdl.name? sdl.name(ids[i]) : NULL;
+      LOG("input: gamepad \"%s\" connected: player %d\n",nm? nm : "?",free_slot+1);
+      took=1;
+    }
+    pm_unlock(&g_pad_lock);
+    if(!took) sdl.close(gamepad);
   }
   sdl.free(ids);
+}
+
+/* Switch HD rumble -> host dual-motor pad. low/high are 0..1 band amplitudes.
+   player is 0-based; player<0 means the active pad (multi_controller=0). */
+int win_gamepads_has_rumble(void){ return sdl.rumble!=NULL; }
+
+void win_gamepads_rumble(int player, float low, float high, u32 duration_ms){
+  if(!sdl.rumble || !g_pad_lock_ready) return;
+  pm_lock(&g_pad_lock);
+  int slot= player<0? active_pad : player;
+  if(slot<0 || slot>=WIN_PAD_PLAYERS || !pads[slot].pad || !sdl.connected(pads[slot].pad)){
+    pm_unlock(&g_pad_lock); return; }
+  SDL_Gamepad* pad=pads[slot].pad;
+  #define RUMBLE_U16(a) (u16)((a)>=1.f? 65535 : (a)>0.f? (u16)((a)*65535.f+0.5f) : 0)
+  u16 lo=RUMBLE_U16(low), hi=RUMBLE_U16(high);
+  sdl.rumble(pad,lo,hi,duration_ms);
+  if(sdl.rumble_triggers && hi) sdl.rumble_triggers(pad,(u16)(hi*45/100),(u16)(hi*45/100),duration_ms);
+  pm_unlock(&g_pad_lock);
 }
 
 static PadSample gamepad_sample(SDL_Gamepad* pad){
@@ -147,11 +182,12 @@ u32 win_gamepads_poll(int by_position, int multi, PadState out[WIN_PAD_PLAYERS],
   if(!sdl.pump) return 0;
   sdl.pump();
   sdl.flush(0,0xFFFF);
-  for(int i=0;i<WIN_PAD_PLAYERS;i++) if(pads[i].pad && !sdl.connected(pads[i].pad)){
-    sdl.close(pads[i].pad);
-    pads[i]=(WinPad){0};
-    if(active_pad==i) active_pad=-1;
-    LOG("input: gamepad of player %d disconnected\n",i+1);
+  for(int i=0;i<WIN_PAD_PLAYERS;i++){
+    pm_lock(&g_pad_lock);
+    int gone= pads[i].pad && !sdl.connected(pads[i].pad);
+    if(gone){ sdl.close(pads[i].pad); pads[i]=(WinPad){0}; if(active_pad==i) active_pad=-1; }
+    pm_unlock(&g_pad_lock);
+    if(gone) LOG("input: gamepad of player %d disconnected\n",i+1);
   }
   static u64 next_scan;
   u64 now=plat_ns();

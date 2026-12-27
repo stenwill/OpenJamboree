@@ -175,6 +175,32 @@ static int hid_applet_res(SvcObj* o, IpcCtx* c){
   if(c->cmd==0){ out_copy_h(c,h_new(&g_hid_shm->o)); return 0; }
   return stub_ok(o,c); }
 
+/* ---- HD rumble (nn::hid cmds 200-206, 211; Switchbrew "HID_services", issue #69) ----
+   VibrationDeviceHandle (u32): byte 0 = NpadStyleIndex, byte 1 = PlayerNumber (NpadIdType),
+   byte 2 = DeviceIdx (0 left / 1 right), byte 3 = padding. VibrationValue: 4 floats
+   {amp_low, freq_low, amp_high, freq_high}. Host pads have a heavy low-frequency motor and a
+   light high-frequency motor, so we max-mix the two actuators of a player into those two bands. */
+typedef struct { float amp_low, freq_low, amp_high, freq_high; } VibVal;
+static VibVal g_vib_last[WIN_PAD_PLAYERS][2];
+static int g_vib_permitted=1;
+
+static float vib_amp(float a){ return a>1.f? 1.f : a>0.f? a : 0.f; }   /* NaN -> 0 */
+static int vib_player(u32 h){ u32 p=(h>>8)&0xFF; return (p==0x10 || p==0x20 || p>7)? 0 : (int)p; }
+static int vib_slot(u32 h){ return ((h>>16)&0xFF)? 1 : 0; }
+
+static void vib_send(int p){
+  if(p<0 || p>=WIN_PAD_PLAYERS) return;
+  float low=0, high=0;
+  for(int d=0;d<2;d++){
+    float a=vib_amp(g_vib_last[p][d].amp_low), b=vib_amp(g_vib_last[p][d].amp_high);
+    if(a>low) low=a;
+    if(b>high) high=b;
+  }
+  /* The game streams new values every frame; 1 s holds the motors across updates, and a zero
+     amplitude sends duration=0 to cancel immediately. */
+  backend_rumble(p,low,high,(low>0.f || high>0.f)? 1000 : 0);
+}
+
 static int hid_vibration_list(SvcObj* o, IpcCtx* c){ (void)o; (void)c; return 0; }   /* IActiveVibrationDeviceList: 0 ActivateVibrationDevice */
 
 static u64 g_comm_mode=0, g_handheld_mode=0;
@@ -202,9 +228,27 @@ static int hid_disp(SvcObj* o, IpcCtx* c){
     case 129: out32(c,0); return 0;                                                /* GetNpadFullKeyGripColor... */
     case 133: case 134: case 135: case 136: case 137: case 138: out8(c,0); return 0;
     case 200: { u32 h=in32(c,0); u32 dev=(h>>16)&0xFF; out32(c,1); out32(c,dev==0? 1 : 2); return 0; }  /* GetVibrationDeviceInfo: LRA, left/right */
-    case 202: { float v[4]={0.f,160.f,0.f,320.f}; outbytes(c,v,16); return 0; }  /* GetActualVibrationValue */
+    case 201: { /* SendVibrationValue(handle, VibrationValue, aruid) */
+      if(c->raw_size>=20 && g_vib_permitted){ u32 h=in32(c,0); VibVal v; memcpy(&v,c->raw+4,sizeof v);
+        int p=vib_player(h); if(p<WIN_PAD_PLAYERS){ g_vib_last[p][vib_slot(h)]=v; vib_send(p); } }
+      return 0; }
+    case 202: { /* GetActualVibrationValue */
+      if(c->raw_size>=4){ u32 h=in32(c,0); int p=vib_player(h);
+        if(p<WIN_PAD_PLAYERS){ VibVal v=g_vib_last[p][vib_slot(h)]; outbytes(c,&v,16); return 0; } }
+      { float v[4]={0.f,160.f,0.f,320.f}; outbytes(c,v,16); return 0; } }
     case 203: out_obj(c,svcobj_new("IActiveVibrationDeviceList",hid_vibration_list,0)); return 0;
-    case 205: case 211: out8(c,1); return 0;                                       /* IsVibrationPermitted / Mounted */
+    case 204: g_vib_permitted=in8(c,0)!=0; return 0;                                /* PermitVibration */
+    case 205: case 211: out8(c,(u8)g_vib_permitted); return 0;                      /* IsVibrationPermitted / Mounted */
+    case 206: { /* SendVibrationValues(aruid, X[0]: handles, X[1]: values) */
+      if(g_vib_permitted){ u64 ha,hs,va,vs;
+        if(buf_in(c,0,&ha,&hs) && buf_in(c,1,&va,&vs) && ha && va){
+          u32 n=(u32)(hs/4); if(n>(u32)(vs/16)) n=(u32)(vs/16); if(n>64) n=64;
+          u32 touched=0;
+          for(u32 i=0;i<n;i++){ u32 h; VibVal v; memcpy(&h,GP(ha+(u64)i*4),4); memcpy(&v,GP(va+(u64)i*16),16);
+            int p=vib_player(h); if(p<WIN_PAD_PLAYERS){ g_vib_last[p][vib_slot(h)]=v; touched|=1u<<p; } }
+          for(int p=0;p<WIN_PAD_PLAYERS;p++) if(touched>>p&1) vib_send(p);
+        } }
+      return 0; }
     case 208: out32(c,0); return 0;
     case 400: out8(c,0); return 0;                                                 /* IsUsbFullKeyControllerEnabled */
     case 1000: g_comm_mode=in64(c,8); return 0;
@@ -213,7 +257,7 @@ static int hid_disp(SvcObj* o, IpcCtx* c){
     case 122: case 123: if(in32(c,0)==0) hid_set_single(1); return 0;             /* SetNpadJoyAssignmentModeSingle(ByDefault) */
     case 124: if(in32(c,0)==0) hid_set_single(0); return 0;                         /* SetNpadJoyAssignmentModeDual */
     case 102: case 103: case 104: case 107: case 109: case 125: case 126: case 130: case 131: case 132:
-    case 201: case 204: case 206: case 207: case 209: case 210: case 212:
+    case 207: case 209: case 210: case 212:
     case 1002: case 1004:
     case 300: case 301: case 302: case 303: case 304: case 305: case 306: case 307: case 308: case 309: case 310: case 311: case 312: case 313: case 314: case 315: case 316: case 317:
     case 60: case 61: case 63: case 64: case 65: case 66: case 67: case 91:

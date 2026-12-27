@@ -24,7 +24,7 @@ char g_datadir[1024], g_dumpdir[1024], g_exename[256], g_exedir[1024];
 volatile int g_quit;
 int g_frames;
 int g_opt_diag=0;
-int g_opt_docked=0, g_opt_lang=1, g_opt_res=1, g_opt_fps=1, g_opt_vsync=0, g_opt_drs=0;
+int g_opt_docked=0, g_opt_lang=1, g_opt_res=1, g_opt_fps=1, g_opt_vsync=0, g_opt_drs=0, g_opt_rumble=1;
 int g_opt_crash_dump=0;   /* crash_dump=1: write crash_*.dmp on a crash (plat_crash_dump) */
 float g_opt_resf=1.0f; int g_opt_shadows=1; int g_opt_cmp_low=1; int g_opt_shader_thread=1; int g_opt_drv_excl=-1; int g_opt_shader_proc=-1; u32 g_loop_limit=16384; int g_opt_resdyn=0; int g_opt_prof=0; float g_opt_resmin=0.6f; int g_opt_aniso=0; int g_opt_show_fps=0;
 static char g_hints_path[1200];
@@ -311,7 +311,7 @@ static const char* ini_get(const char* k, const char* def){ for(int i=0;i<g_ini_
 
 static void ini_apply(const char* k, const char* v){
     if(!strcmp(k,"docked")) g_opt_docked=atoi(v);
-    else if(!strcmp(k,"language")) g_opt_lang=atoi(v);
+    else if(!strcmp(k,"language")){ g_opt_lang=atoi(v); if(g_opt_lang<0 || g_opt_lang>17) g_opt_lang=1; }
     else if(!strcmp(k,"keyboard_text")){ extern char g_opt_swkbd[64]; snprintf(g_opt_swkbd,sizeof g_opt_swkbd,"%s",v); }
     else if(!strcmp(k,"log")) g_verbose=atoi(v);
     else if(!strcmp(k,"diag")) g_opt_diag=atoi(v);
@@ -322,6 +322,7 @@ static void ini_apply(const char* k, const char* v){
     else if(!strcmp(k,"resolution")){ g_opt_resf=(float)atof(v); if(g_opt_resf<0.25f) g_opt_resf=0.25f; if(g_opt_resf>4) g_opt_resf=4; }
     else if(!strcmp(k,"shadows")) g_opt_shadows=atoi(v);
     else if(!strcmp(k,"crash_dump")) g_opt_crash_dump=atoi(v)!=0;
+    else if(!strcmp(k,"rumble")) g_opt_rumble=atoi(v)!=0;
     else if(!strcmp(k,"anisotropic_filtering")){ int a=atoi(v); g_opt_aniso= a>=16? 16 : a>=8? 8 : a>=4? 4 : a>=2? 2 : 0; }
     else if(!strcmp(k,"show_fps")) g_opt_show_fps=atoi(v)!=0;
     else if(!strcmp(k,"aspect_ratio")){ swr_aspect_ini(v); swr_aspect_frame(0,0); }   /* before the game reads it */
@@ -379,6 +380,7 @@ static const IniOpt INI_INPUT[]={
   {"mouse_invert","0","Mouse inversion: 0 = normal, 1 = horizontal, 2 = vertical, 3 = both"},
   {"pad_buttons","0","Face button layout: 0 = follow the active controller (Xbox A or Nintendo A confirms),\n;   1 = use Switch positions on any controller (the right button confirms)"},
   {"multi_controller","1","Controllers: 1 = one player per controller (local multiplayer: the first is player 1, with the\n;   keyboard, the next player 2...), 0 = every controller plays as player 1"},
+  {"rumble","1","1 = controller vibration (Switch HD rumble mapped to the host's motors), 0 = off"},
   {NULL,NULL,NULL}};
 
 static const IniOpt INI_HOTKEYS[]={   /* the defaults match g_hk in settings_ui.c */
@@ -480,7 +482,19 @@ volatile int g_ini_dirty;
 
 void ini_set(const char* k, const char* v){ ini_store(k,v); g_ini_dirty=1; }
 
-void ini_open(const char* path){ strncpy(g_ini_path,path,sizeof g_ini_path-1); ini_load(path); ini_write(); }
+/* Switch language codes (nn::settings::LanguageCode) in the same order as the .ini language= index.
+   Shared by nn::settings (set) and nn::applet (IApplicationFunctions::GetDesiredLanguage). */
+const char* swr_lang_code(int i){
+  static const char* const codes[18]={"ja","en-US","fr","de","it","es","zh-CN","ko","nl","pt","ru",
+                                      "zh-TW","en-GB","fr-CA","es-419","zh-Hans","zh-Hant","pt-BR"};
+  if(i<0 || i>=18) i=1;
+  return codes[i];
+}
+
+void ini_open(const char* path){
+  strncpy(g_ini_path,path,sizeof g_ini_path-1); ini_load(path); ini_write();
+  LOG("settings: language=%d (%s), rumble=%d\n",g_opt_lang,swr_lang_code(g_opt_lang),g_opt_rumble);
+}
 
 /* ini edited while running: reload and apply what we can live */
 void ini_poll(void){
@@ -866,7 +880,9 @@ int audren_update(SvcObj* o, IpcCtx* c){
 }
 
 /* pl:u shared fonts. we don't ship nintendo's, so we use GAME_data/fonts/<Name>.bfttf|.ttf if it's there, if not a
-   system ttf (Arial, Segoe UI, DejaVu) wrapped in BFTTF */
+   system ttf wrapped in BFTTF. Slots 1..4 are the CJK fonts (Chinese Simplified/Extended/Traditional, Korean):
+   a Latin-only fallback (Arial/Segoe UI/DejaVu) left every Chinese glyph blank with language=6 (issue #69).
+   SWR_FONT_FILE=<path> forces one TTF for all six slots. */
 static const char* g_font_names[6]={"FontStandard","FontChineseSimplified","FontExtendedChineseSimplified","FontChineseTraditional","FontKorean","FontNintendoExtended"};
 
 static u32 g_font_off[6], g_font_size[6]; static int g_fonts_ready;
@@ -877,15 +893,38 @@ static u8* read_file_all(const char* path, u64* size){
 
 static u32 bswap32_(u32 v){ return (v>>24)|((v>>8)&0xFF00)|((v<<8)&0xFF0000)|(v<<24); }
 
-static u8* font_fallback(u64* size){
-  const char* cands[8]; int n=0; char w1[512], w2[512], w3[512];
+static u8* font_fallback(u64* size, int cjk){
+  const char* cands[16]; int n=0; char w[8][512];
+  const char* force=getenv("SWR_FONT_FILE");
+  if(force && *force){ u8* d=read_file_all(force,size);
+    if(d){ LOG("pl: system font -> %s (SWR_FONT_FILE)\n",force); return d; }
+    WARN("pl: SWR_FONT_FILE not readable: %s\n",force); }
 #if defined(_WIN32)
   const char* wd=getenv("WINDIR"); if(!wd) wd="C:\\Windows";
-  snprintf(w1,sizeof w1,"%s\\Fonts\\arial.ttf",wd); snprintf(w2,sizeof w2,"%s\\Fonts\\segoeui.ttf",wd); snprintf(w3,sizeof w3,"%s\\Fonts\\tahoma.ttf",wd);
-  cands[n++]=w1; cands[n++]=w2; cands[n++]=w3;
+  if(cjk){
+    snprintf(w[0],sizeof w[0],"%s\\Fonts\\simhei.ttf",wd);   /* single-face TTF, SC/TC + Latin */
+    snprintf(w[1],sizeof w[1],"%s\\Fonts\\Deng.ttf",wd);     /* DengXian, single-face TTF */
+    snprintf(w[2],sizeof w[2],"%s\\Fonts\\malgun.ttf",wd);   /* Hangul + CJK + Latin */
+    snprintf(w[3],sizeof w[3],"%s\\Fonts\\simsun.ttc",wd);
+    snprintf(w[4],sizeof w[4],"%s\\Fonts\\msyh.ttc",wd);
+    cands[n++]=w[0]; cands[n++]=w[1]; cands[n++]=w[2]; cands[n++]=w[3]; cands[n++]=w[4];
+  }
+  snprintf(w[5],sizeof w[5],"%s\\Fonts\\arial.ttf",wd);
+  snprintf(w[6],sizeof w[6],"%s\\Fonts\\segoeui.ttf",wd);
+  snprintf(w[7],sizeof w[7],"%s\\Fonts\\tahoma.ttf",wd);
+  cands[n++]=w[5]; cands[n++]=w[6]; cands[n++]=w[7];
 #else
-  (void)w1; (void)w2; (void)w3;
-  cands[n++]="/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"; cands[n++]="/usr/share/fonts/TTF/DejaVuSans.ttf"; cands[n++]="/usr/share/fonts/truetype/freefont/FreeSans.ttf";
+  if(cjk){
+    cands[n++]="/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc";
+    cands[n++]="/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc";
+    cands[n++]="/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc";
+    cands[n++]="/usr/share/fonts/truetype/wqy/wqy-microhei.ttc";
+    cands[n++]="/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf";
+    cands[n++]="/usr/share/fonts/truetype/arphic/uming.ttc";
+  }
+  cands[n++]="/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
+  cands[n++]="/usr/share/fonts/TTF/DejaVuSans.ttf";
+  cands[n++]="/usr/share/fonts/truetype/freefont/FreeSans.ttf";
 #endif
   for(int i=0;i<n;i++){ u8* d=read_file_all(cands[i],size); if(d){ LOG("pl: system font -> %s\n",cands[i]); return d; } }
   return NULL; }
@@ -893,29 +932,33 @@ static u8* font_fallback(u64* size){
 static void fonts_fill(u8* shm, u64 cap){
   if(g_fonts_ready) return; g_fonts_ready=1;
   const u32 RESULT=0x7f9a0218u, MAGIC=0x36f81a1eu; u32 key=bswap32_(RESULT^MAGIC);
-  u64 off=0; u8* fb=NULL; u64 fbs=0; u32 fb_off=0, fb_size=0;
+  int forced=getenv("SWR_FONT_FILE")!=NULL;
+  u64 off=0;
+  u8* fb[2]={NULL,NULL}; u64 fbs[2]={0,0}; u32 fb_off[2]={0,0}, fb_size[2]={0,0}; int fb_used[2]={0,0};
   for(int i=0;i<6;i++){
+    int kind= forced? 0 : (i>=1 && i<=4)? 1 : 0;   /* 0 = Latin/Japanese, 1 = CJK (Chinese, Korean) */
     char p[1200]; u64 sz=0; u8* d=NULL; int is_bfttf=0;
     snprintf(p,sizeof p,"%sfonts/%s.bfttf",g_datadir,g_font_names[i]); d=read_file_all(p,&sz); if(d) is_bfttf=1;
     if(!d){ snprintf(p,sizeof p,"%sfonts/%s.ttf",g_datadir,g_font_names[i]); d=read_file_all(p,&sz); }
-    if(!d){ /* one fallback font for every slot */
-      if(fb_size){ g_font_off[i]=fb_off; g_font_size[i]=fb_size; continue; }
-      if(!fb) fb=font_fallback(&fbs); if(!fb){ WARN("pl: no TTF font found; system text will not be shown\n"); return; }
-      d=fb; sz=fbs; }
+    if(!d){ /* one shared fallback per script family, stored once in the font shared memory */
+      if(fb_used[kind]){ g_font_off[i]=fb_off[kind]; g_font_size[i]=fb_size[kind]; continue; }
+      if(!fb[kind]) fb[kind]=font_fallback(&fbs[kind],kind);
+      if(!fb[kind]){ WARN("pl: no TTF font found; system text will not be shown\n"); continue; }
+      d=fb[kind]; sz=fbs[kind]; }
     else LOG("pl: %s <- %s\n",g_font_names[i],p);
     u64 words=(sz+3)/4;
-    if(off+8+words*4>cap){ WARN("pl: font %s does not fit\n",g_font_names[i]); if(d!=fb) free(d); continue; }
+    if(off+8+words*4>cap){ WARN("pl: font %s does not fit\n",g_font_names[i]); if(d!=fb[kind]) free(d); continue; }
     u32 h0=bswap32_(MAGIC), h1=bswap32_((u32)(words*4))^key; memcpy(shm+off,&h0,4); memcpy(shm+off+4,&h1,4);
     if(is_bfttf){ /* bfttf -> decrypt, shmem holds plain ttf */
       u32 w0, w1; memcpy(&w0,d,4); memcpy(&w1,d+4,4); u32 k2=w0^RESULT; u32 tsz=bswap32_(w1^k2); if(tsz>sz-8) tsz=(u32)(sz-8);
       for(u64 k=0;k+8<sz;k+=4){ u32 w; memcpy(&w,d+8+k,4); w=bswap32_(w^k2); memcpy(shm+off+8+k,&w,4); }
       g_font_off[i]=(u32)off+8; g_font_size[i]=tsz; }
     else { memcpy(shm+off+8,d,sz); g_font_off[i]=(u32)off+8; g_font_size[i]=(u32)sz; }
-    if(d==fb){ fb_off=g_font_off[i]; fb_size=g_font_size[i]; }
+    if(d==fb[kind]){ fb_off[kind]=g_font_off[i]; fb_size[kind]=g_font_size[i]; fb_used[kind]=1; }
     off=(off+8+words*4+0xF)&~0xFull;
-    if(d!=fb) free(d);
+    if(d!=fb[kind]) free(d);
   }
-  if(fb) free(fb);
+  for(int k=0;k<2;k++) if(fb[k]) free(fb[k]);
 }
 
 static int pl_disp(SvcObj* o, IpcCtx* c){
