@@ -18,6 +18,9 @@ void backend_ini(const char* k, const char* v){
 
 int video_has_gl(void){ return 0; }
 
+void backend_rumble(int player, float low, float high, u32 duration_ms){
+  (void)player; (void)low; (void)high; (void)duration_ms; }
+
 void video_init(const char* t){ (void)t; pm_init(&g_hl); g_start=plat_ns(); }
 
 static void save_ppm(const char* path){

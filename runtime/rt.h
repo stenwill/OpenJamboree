@@ -342,7 +342,9 @@ void frontend_frame(void);
 extern int g_frames;
 extern volatile u64 g_gpu_submits;
 void ini_load(const char* path);
-extern int g_opt_docked, g_opt_lang, g_opt_res, g_opt_fps, g_opt_vsync;
+extern int g_opt_docked, g_opt_lang, g_opt_res, g_opt_fps, g_opt_vsync, g_opt_rumble;
+const char* swr_lang_code(int i);
+void backend_rumble(int player, float low, float high, u32 duration_ms);
 
 /* ======================================================= hid / vi / nv */
 void hid_update(void);

@@ -532,6 +532,7 @@ public sealed class LauncherForm : Form
                     new[] { ("0", "Follow the controller"), ("1", "Switch positions") }),
             new Opt("Controls", "multi_controller", "Controllers", "One per player: each controller is its own player, in the order they connect. All as player 1: every controller plays for player 1.", "1",
                     new[] { ("1", "One per player"), ("0", "All as player 1") }),
+            new Opt("Controls", "rumble", "Controller vibration", "Switch HD rumble is mapped to the host controller's motors. Applies the next time the game starts.", "1", OnOff),
         },
     };
 

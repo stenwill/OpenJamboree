@@ -696,8 +696,10 @@ int plat_addr_base(u64 a, char* name, int n, u64* off){ Dl_info di; if(!dladdr((
 int plat_text_input(const u16* def, u16* out, int max){ (void)def; (void)out; (void)max; return -1; }
 #endif
 
-#if defined(_WIN32) && defined(__x86_64__)
+#if defined(_WIN32) && defined(__x86_64__) && defined(_UCRT)
 /* the prebuilt libvpx.a was made with older mingw headers that call _setjmp; newer ucrt headers map it to
-   __intrinsic_setjmp and the import library doesn't have _setjmp anymore. a plain jump keeps the caller's frame */
+   __intrinsic_setjmp and the import library doesn't have _setjmp anymore. a plain jump keeps the caller's frame.
+   On msvcrt toolchains (e.g. Ubuntu's gcc-mingw-w64-x86-64-win32) _setjmp comes from the CRT and
+   __intrinsic_setjmp does not exist, so don't define the alias there. */
 __asm__(".globl _setjmp\n_setjmp:\n  jmp __intrinsic_setjmp\n");
 #endif

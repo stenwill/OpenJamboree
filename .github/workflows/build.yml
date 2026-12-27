@@ -1,0 +1,79 @@
+name: Build runtime
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  win64:
+    name: Windows runtime (win64)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 (win32 thread model)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-mingw-w64-x86-64-win32 \
+            g++-mingw-w64-x86-64-win32 \
+            binutils-mingw-w64-x86-64 \
+            python3
+
+      - name: Check modified sources (warnings visible)
+        run: |
+          x86_64-w64-mingw32-gcc -std=gnu17 -fsyntax-only -O2 -fno-strict-aliasing \
+            -DSWR_RECORD_AUDIO \
+            -I runtime -I runtime/bcn -I runtime/spvc \
+            -I runtime/oh264/include -I runtime/opus/include \
+            runtime/main.c runtime/svc_core.c runtime/svc_hid.c runtime/plat.c \
+            runtime/backend_win32.c runtime/pad_win32.c runtime/backend_headless.c
+
+      - name: Build win64/win32 runtime
+        run: python3 recompiler/switchrecomp.py --build-runtime --target win64 --backend win32 --cc x86_64-w64-mingw32-gcc
+
+      - name: Upload Windows runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-win64-win32
+          path: recompiler/bin/runtime_win64_win32.exe
+          if-no-files-found: error
+
+  linux:
+    name: Linux runtime (linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential gcc g++ python3 \
+            libsdl2-dev libx11-dev libgl-dev
+
+      - name: Check modified portable sources (warnings visible)
+        run: |
+          gcc -std=gnu17 -fsyntax-only -O2 -fno-strict-aliasing \
+            -I runtime -I runtime/bcn -I runtime/spvc \
+            -I runtime/oh264/include -I runtime/opus/include \
+            runtime/main.c runtime/svc_core.c runtime/svc_hid.c runtime/plat.c \
+            runtime/backend_x11.c runtime/backend_headless.c
+
+      - name: Build linux/x11 runtime
+        run: python3 recompiler/switchrecomp.py --build-runtime --target linux --backend x11 --cc gcc
+
+      - name: Upload Linux runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-linux-x11
+          path: recompiler/bin/runtime_linux_x11
+          if-no-files-found: error

@@ -89,13 +89,48 @@ typedef struct { WORD wButtons; BYTE bLeftTrigger, bRightTrigger; SHORT sThumbLX
 typedef struct { DWORD dwPacketNumber; XGP Gamepad; } XST;
 
 typedef DWORD (WINAPI *XGetState)(DWORD, XST*);
+typedef struct { WORD wLeftMotorSpeed, wRightMotorSpeed; } XVIB;
+typedef DWORD (WINAPI *XSetState)(DWORD, XVIB*);
 static XGetState xget;
+static XSetState xset;
 void win_gamepads_init(void);
 u32 win_gamepads_poll(int by_position, int multi, PadState out[WIN_PAD_PLAYERS], int* xbox_layout);
+int win_gamepads_has_rumble(void);
+void win_gamepads_rumble(int player, float low, float high, u32 duration_ms);
 
 static void xinput_load(void){
   const char* dl[]={"xinput1_4.dll","xinput1_3.dll","xinput9_1_0.dll"};
-  for(int i=0;i<3 && !xget;i++){ HMODULE h=LoadLibraryA(dl[i]); if(h) xget=(XGetState)GetProcAddress(h,"XInputGetState"); }
+  for(int i=0;i<3 && !xget;i++){ HMODULE h=LoadLibraryA(dl[i]);
+    if(h){ xget=(XGetState)GetProcAddress(h,"XInputGetState"); xset=(XSetState)GetProcAddress(h,"XInputSetState"); } }
+}
+
+/* Switch HD rumble -> host motors (issue #69). Called from the hid IPC thread; SDL_RumbleGamepad is thread-safe
+   and handles duration itself. XInput has no duration, so a per-player expiry stops the motors in video_poll(). */
+static u64 g_xrumble_until[4]; static int g_xrumble_on[4]; static float g_rumble_gain=-1.f;
+
+void backend_rumble(int player, float low, float high, u32 duration_ms){
+  if(!g_opt_rumble || g_background) return;
+  if(GetForegroundWindow()!=g_hwnd || IsIconic(g_hwnd)) return;
+  if(g_rumble_gain<0.f){ const char* e=getenv("SWR_RUMBLE_GAIN");
+    g_rumble_gain= e? (float)atof(e) : 1.f;
+    if(g_rumble_gain<0.f) g_rumble_gain=0.f; if(g_rumble_gain>2.f) g_rumble_gain=2.f; }
+  low*=g_rumble_gain; high*=g_rumble_gain;
+  if(low<0.f) low=0.f; if(high<0.f) high=0.f; if(low>1.f) low=1.f; if(high>1.f) high=1.f;
+  if(win_gamepads_has_rumble()){ win_gamepads_rumble(g_pad_multi? player : -1,low,high,duration_ms); return; }
+  if(!xset) return;
+  int idx= g_pad_multi? player : 0;
+  if(idx<0 || idx>=4) return;
+  XVIB v={ (WORD)(low*65535.f+0.5f), (WORD)(high*65535.f+0.5f) };
+  if(!xset((DWORD)idx,&v)){
+    g_xrumble_until[idx]=plat_ns()+(u64)duration_ms*1000000ull;
+    g_xrumble_on[idx]=1; }
+}
+
+static void xrumble_expire(void){
+  if(!xset) return;
+  u64 now=plat_ns();
+  for(int i=0;i<4;i++) if(g_xrumble_on[i] && now>=g_xrumble_until[i]){
+    XVIB z={0,0}; xset((DWORD)i,&z); g_xrumble_on[i]=0; }
 }
 
 static void set_fullscreen(int on){
@@ -363,6 +398,7 @@ static i32 axis(u64 b, int neg, int pos){ return ((b>>pos)&1? 32767:0) - ((b>>ne
 static i32 dz(i32 v){ return (v>-7000 && v<7000)? 0 : v; }
 
 void video_poll(void){
+  xrumble_expire();
   int focused=GetForegroundWindow()==g_hwnd;
   /* SWR_INPUT_UNFOCUSED=1 (automated tests): keys posted to the window count even when it isn't in front, since
      Windows won't let a background script bring it forward while someone uses another window */
