@@ -56,11 +56,14 @@ static struct {
   int (*Init)(u32); int (*SetHint)(const char*, const char*); int (*NumJoysticks)(void); int (*IsGameController)(int);
   SDLGC* (*Open)(int); int (*Attached)(SDLGC*); void (*Close)(SDLGC*); void (*Update)(void);
   u8 (*Button)(SDLGC*, int); i16 (*Axis)(SDLGC*, int); const char* (*Name)(SDLGC*);
+  int (*Rumble)(SDLGC*, u16, u16, u32);   /* SDL_GameControllerRumble, optional */
 } sdl;
 
 static SDLGC* g_pad_gc; static u64 g_pad_scan;
+static PMutex g_pad_lock;   /* g_pad_gc is shared between the input thread and the hid IPC (rumble) thread */
 
 static void sdl_load(void){
+  pm_init(&g_pad_lock);
   void* h=dlopen("libSDL2-2.0.so.0",RTLD_NOW|RTLD_LOCAL); if(!h) h=dlopen("libSDL2.so",RTLD_NOW|RTLD_LOCAL);
   if(!h){ LOG("controllers: SDL2 not found (install libsdl2), keyboard only\n"); return; }
   void** f[]={(void**)&sdl.Init,(void**)&sdl.SetHint,(void**)&sdl.NumJoysticks,(void**)&sdl.IsGameController,(void**)&sdl.Open,(void**)&sdl.Attached,
@@ -68,6 +71,7 @@ static void sdl_load(void){
   const char* n[]={"SDL_Init","SDL_SetHint","SDL_NumJoysticks","SDL_IsGameController","SDL_GameControllerOpen","SDL_GameControllerGetAttached",
                    "SDL_GameControllerClose","SDL_GameControllerUpdate","SDL_GameControllerGetButton","SDL_GameControllerGetAxis","SDL_GameControllerName"};
   for(int i=0;i<11;i++){ *f[i]=dlsym(h,n[i]); if(!*f[i]){ memset(&sdl,0,sizeof sdl); return; } }
+  sdl.Rumble=(int(*)(SDLGC*,u16,u16,u32))dlsym(h,"SDL_GameControllerRumble");
   /* buttons by position like on windows, also for nintendo controllers that SDL would map by label */
   sdl.SetHint("SDL_GAMECONTROLLER_USE_BUTTON_LABELS","0");
   sdl.SetHint("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS","1");
@@ -78,11 +82,12 @@ static i32 dz(i32 v){ return (v>-7000 && v<7000)? 0 : v; }
 
 static void pad_poll(u64* b, i32* lx, i32* ly, i32* rx, i32* ry){
   if(!sdl.Init) return;
+  pm_lock(&g_pad_lock);
   sdl.Update();
   if(g_pad_gc && !sdl.Attached(g_pad_gc)){ sdl.Close(g_pad_gc); g_pad_gc=NULL; LOG("controllers: disconnected\n"); }
-  if(!g_pad_gc){ u64 now=plat_ns(); if(now-g_pad_scan<1000000000ull) return; g_pad_scan=now;
+  if(!g_pad_gc){ u64 now=plat_ns(); if(now-g_pad_scan<1000000000ull) goto done; g_pad_scan=now;
     for(int i=0;i<sdl.NumJoysticks() && !g_pad_gc;i++) if(sdl.IsGameController(i)) g_pad_gc=sdl.Open(i);
-    if(!g_pad_gc) return;
+    if(!g_pad_gc) goto done;
     LOG("controllers: %s\n",sdl.Name(g_pad_gc)? sdl.Name(g_pad_gc) : "connected"); }
   SDLGC* g=g_pad_gc;
   /* SDL names buttons by Xbox position: A bottom, B right, X left, Y top */
@@ -93,6 +98,26 @@ static void pad_poll(u64* b, i32* lx, i32* ly, i32* rx, i32* ry){
   i32 x=sdl.Axis(g,0), y=-(i32)sdl.Axis(g,1), x2=sdl.Axis(g,2), y2=-(i32)sdl.Axis(g,3);
   if(y>32767) y=32767; if(y2>32767) y2=32767;
   if(!*lx && !*ly){ *lx=dz(x); *ly=dz(y); } if(!*rx && !*ry){ *rx=dz(x2); *ry=dz(y2); }
+done:
+  pm_unlock(&g_pad_lock);
+}
+
+/* Switch HD rumble -> SDL2 gamepad rumble (bug 44). X11 connects one controller at a time. */
+static float g_rumble_gain=-1.f;
+void backend_rumble(int player, float low, float high, u32 duration_ms){
+  (void)player;
+  if(!g_opt_rumble || !sdl.Rumble) return;
+  if(g_rumble_gain<0.f){ const char* e=getenv("SWR_RUMBLE_GAIN");
+    g_rumble_gain= e? (float)atof(e) : 1.f;
+    if(g_rumble_gain<0.f) g_rumble_gain=0.f; if(g_rumble_gain>2.f) g_rumble_gain=2.f; }
+  low*=g_rumble_gain; high*=g_rumble_gain;
+  if(low<0.f) low=0.f; if(high<0.f) high=0.f; if(low>1.f) low=1.f; if(high>1.f) high=1.f;
+  #define RUMBLE_U16(a) (u16)((a)>=1.f? 65535 : (a)>0.f? (u16)((a)*65535.f+0.5f) : 0)
+  u16 lo=RUMBLE_U16(low), hi=RUMBLE_U16(high);
+  #undef RUMBLE_U16
+  pm_lock(&g_pad_lock);
+  if(g_pad_gc) sdl.Rumble(g_pad_gc,lo,hi,duration_ms);
+  pm_unlock(&g_pad_lock);
 }
 
 /* ---------------------------------------------------------------- window */

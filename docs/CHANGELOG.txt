@@ -1,5 +1,14 @@
 OpenJamboree (unreleased) - Super Mario Party Jamboree 1.1.0 on SwitchRecomp 0.4.1
 
+- Chinese (and other CJK) text: `language=6` now displays Chinese glyphs. The `pl:u` shared font fallback used
+  only Latin fonts (Arial, Segoe UI, DejaVu), so CJK characters were blank; the CJK slots now use a system CJK font
+  (SimHei / DengXian / Malgun on Windows, Noto Sans CJK / WenQuanYi on Linux). `SWR_FONT_FILE=<path>` forces one
+  TTF for all slots, and `set` and `IApplicationFunctions::GetDesiredLanguage` now share one language-code table.
+- Controller vibration (issue #69): the game's HD rumble HID commands are now handled and mapped to the host pad's
+  low/high-frequency motors through SDL3 or XInput. New `Controls/rumble` setting (On by default, `rumble=0` to
+  disable) and optional `SWR_RUMBLE_GAIN` multiplier (0..2).
+- GitHub Actions: `.github/workflows/build.yml` compiles the Windows and Linux runtimes (win32/x11 and headless)
+  on every push and pull request.
 - Xbox controllers: the four-dot button icons inside minigames now point at the right Xbox button and follow a change
   of controller straight away: Thwomp the Difference (issue #63), Hot Cross Blocks, Peach's Day Off, Wario's Buzzer
   Beater, Luigi Rescue Operation, Jr.'s Jauntlet, Rocky Rope Race, and the popups that use the same icons elsewhere.

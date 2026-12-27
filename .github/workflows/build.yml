@@ -33,8 +33,8 @@ jobs:
             -DSWR_RECORD_AUDIO \
             -I runtime -I runtime/bcn -I runtime/spvc \
             -I runtime/oh264/include -I runtime/opus/include \
-            runtime/main.c runtime/svc_core.c runtime/svc_hid.c \
-            runtime/backend_win32.c runtime/pad_win32.c
+            runtime/main.c runtime/svc_core.c runtime/svc_hid.c runtime/plat.c \
+            runtime/backend_win32.c runtime/pad_win32.c runtime/backend_headless.c
 
       - name: Build win64/win32 runtime
         run: python3 recompiler/switchrecomp.py --build-runtime --target win64 --backend win32 --cc x86_64-w64-mingw32-gcc
@@ -68,7 +68,8 @@ jobs:
           gcc -std=gnu17 -fsyntax-only -O2 -fno-strict-aliasing \
             -I runtime -I runtime/bcn -I runtime/spvc \
             -I runtime/oh264/include -I runtime/opus/include \
-            runtime/main.c runtime/svc_core.c runtime/svc_hid.c
+            runtime/main.c runtime/svc_core.c runtime/svc_hid.c runtime/plat.c \
+            runtime/backend_x11.c runtime/backend_headless.c
 
       - name: Build linux/x11 runtime
         run: python3 recompiler/switchrecomp.py --build-runtime --target linux --backend x11 --cc gcc

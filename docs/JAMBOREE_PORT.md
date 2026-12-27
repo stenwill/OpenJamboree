@@ -5,7 +5,7 @@ The runtime source in `runtime/` is patched here; every change is in git (`git l
 
 ## 1. Status
 
-Last updated 2026-12-25. Keep this table current with every change (see `AGENTS.md`).
+Last updated 2026-12-27. Keep this table current with every change (see `AGENTS.md`).
 
 | Area | State |
 | --- | --- |
@@ -39,6 +39,8 @@ Last updated 2026-12-25. Keep this table current with every change (see `AGENTS.
 | Board spaces | **fixed** (bugs 9 and 10): the spaces along the paths show, near and far |
 | Results star graph | **fixed** (bug 17) |
 | Minigame Bay sea | **fixed** (bug 18): no more black stripes |
+| Language / Chinese text | **fixed** (bug 43): `language=6` renders Chinese glyphs using a system CJK fallback for the `pl:u` shared fonts (SimHei/DengXian/Malgun on Windows, Noto Sans CJK/WenQuanYi on Linux); `SWR_FONT_FILE` overrides the font. Needs an in-game check by the owner |
+| Controller vibration | **fixed** (bug 44): Switch HD rumble HID commands now drive the host pad's motors through SDL3 or XInput on Windows; `Controls/rumble` turns it off, `SWR_RUMBLE_GAIN` scales it. Needs a check with a real pad, and Linux rumble is not implemented yet |
 | Input | Windows reads Xbox and Switch Pro Controllers through SDL3, with XInput fallback. Local multiplayer is done: each controller is its own player (bug 36, owner-confirmed with real controllers, M20): the first is player 1 (with the keyboard), the next player 2, up to 8; `multi_controller=0` makes every controller player 1 again. A confirms Dice Block, X opens Look Around, and Y opens Board. `pad_buttons=1` forces Switch positions. F9 switches to one Joy-Con mode |
 | Button prompts | Windows OpenGL follows the active controller for the shared face-button glyphs and balloon destination icons (bugs 11 and 22), and for the button icons drawn as layout panes in minigames, popups and on the board; Lost and Pound and Two-Axis Taxi read the buttons by position (bug 42) |
 | Minigame select background | worked around (bug 12): the board shows behind the list instead of black; the real cause is open |
@@ -908,6 +910,51 @@ Keyboard (runtime defaults): arrows = D-pad, WASD = left stick, X/Space = A, Z =
   frames=0, the fix reached frames=1105. The runtime's own thread-local data is 131 KB (0x20148), so a 64 KB stack
   fails whatever the graphics driver; a small test program reproduced the failed `pthread_create`.
 
+### Bug 43: Chinese text never appeared even with `language=6` (fixed, issue #69)
+
+- Evidence: upstream issue #69 "[bug] controller and language problem" reports that selecting Chinese in the
+  launcher or setting `Display/language=6` in `Jamboree.ini` left the game's text unreadable/blank; the language
+  drop-down offers `("6", "Chinese")` in `launcher/app/LauncherForm.cs` and `recomplauncher.json`.
+- Cause: the language code itself was already wired (`set` cmd 0 `GetLanguageCode` returned `zh-CN`,
+  `appletAE` cmd 21 `GetDesiredLanguage` returned `zh-CN`), but `runtime/main.c:fonts_fill()` filled all six `pl:u`
+  shared font slots from one Latin-only fallback (`arial.ttf`, `segoeui.ttf`, `tahoma.ttf` on Windows;
+  `DejaVuSans.ttf`, `FreeSans.ttf` on Linux) wrapped in BFTTF. Slots 1-4 are the CJK fonts
+  (`FontChineseSimplified`, `FontExtendedChineseSimplified`, `FontChineseTraditional`, `FontKorean`), so the game's
+  font renderer could not find any CJK glyphs and drew nothing for Chinese characters. In addition, `am_appfn`
+  case 21 used `g_opt_lang%15` with its own 15-entry table, which clipped indices 15-17.
+- Fix: `font_fallback(u64* size, int cjk)` now caches two fallbacks - Latin/Japanese for slots 0 and 5, and a CJK
+  system font for slots 1-4 (Windows: `simhei.ttf`, `Deng.ttf`, `malgun.ttf`, `simsun.ttc`, `msyh.ttc`; Linux:
+  Noto Sans CJK, WenQuanYi, Droid Sans Fallback, AR PL UMing). `SWR_FONT_FILE=<path>` forces one TTF for all
+  slots. `swr_lang_code(int i)` in `runtime/main.c` is now the single 18-entry language-code table used by both
+  `set_disp` and `am_appfn` (GetDesiredLanguage), and `ini_apply()` clamps `language` to 0..17. `ini_open()` logs
+  `settings: language=N (code), rumble=M` at startup so the applied value is visible in the log.
+- Checks: compile-checked by GitHub Actions (`.github/workflows/build.yml`) for Windows and Linux runtimes.
+  Visual confirmation in-game with a Chinese save/UI is still pending from the owner.
+
+### Bug 44: controllers never vibrated (fixed, issue #69)
+
+- Evidence: upstream issue #69 reports no vibration at all; the runtime had no implementation of the `hid`
+  vibration commands (cmd 201 `SendVibrationValue` and cmd 206 `SendVibrationValues` fell into the no-op switch
+  group, cmd 202 returned a constant `{0,160,0,320}`), and neither `pad_win32.c` nor `backend_win32.c` loaded
+  `SDL_RumbleGamepad` or `XInputSetState`.
+- Cause: `nn::hid` pushes `VibrationValue` structs (`amp_low, freq_low, amp_high, freq_high`) keyed by a 4-byte
+  `VibrationDeviceHandle` (byte 0 = `NpadStyleIndex`, byte 1 = `NpadIdType`/player, byte 2 = left/right actuator,
+  byte 3 = padding). Without consuming those IPC calls and forwarding them to the host controller, HD rumble never
+  reached the PC gamepad.
+- Fix: `runtime/svc_hid.c` now handles cmd 201 (single value), cmd 202 (returns the last value for that device),
+  cmd 204/205/211 (permit/mounted state), and cmd 206 (batched handles/values). Per-player, per-actuator values are
+  cached in `g_vib_last[WIN_PAD_PLAYERS][2]` and max-mixed into two amplitudes (`amp_low` -> the host's heavy
+  low-frequency motor, `amp_high` -> the light high-frequency motor). `vib_send()` calls `backend_rumble()` with a
+  1000 ms hold for nonzero amplitudes and duration 0 for immediate stop. `runtime/backend_win32.c` implements
+  `backend_rumble()` (foreground-only, gain from `SWR_RUMBLE_GAIN`, gated by `g_opt_rumble`), forwarding to SDL3's
+  `SDL_RumbleGamepad` / `SDL_RumbleGamepadTriggers` (loaded optionally in `runtime/pad_win32.c`) or falling back to
+  `XInputSetState` with a per-player expiry in `video_poll()`. `pads[]` is protected by `PMutex g_pad_lock` because
+  the input thread and HID IPC thread now share it. `Controls/rumble` (`rumble=0/1`, default 1) exposes the switch
+  in `LauncherForm.cs` and `recomplauncher.json`.
+- Checks: compile-checked by GitHub Actions for Windows and Linux runtimes. A playtest with a real vibrating
+  controller is still needed to confirm the feel and that `SWR_RUMBLE_GAIN` gives the right strength. Linux
+  (`backend_x11.c`) has no rumble output yet.
+
 ## 3. Features added
 
 - Widescreen (F1 Graphics: Aspect ratio, Widescreen HUD; `aspect_ratio=`, `wide_hud=`): the game still draws
@@ -1026,11 +1073,18 @@ Keyboard (runtime defaults): arrows = D-pad, WASD = left stick, X/Space = A, Z =
   by default. The setting lasts for the session. F6 returns to 1x and locks the speed until recording ends.
   Faster speeds increase the live audio pitch. Guest rendering still runs on every game frame, while OpenGL
   window updates are paced at about 60 per second during fast-forward. Heavy scenes can run below the target.
+- **Controller vibration** (`Controls/rumble` in Settings and `rumble=1` in `Jamboree.ini`, default On): Switch HD
+  rumble from the `hid` service is mapped to the host controller's low- and high-frequency motors through SDL3 or
+  XInput. `rumble=0` turns it off; `SWR_RUMBLE_GAIN` scales the strength. Vibration stops when the window loses
+  focus or is minimized.
 
 ## 4. Diagnostic switches added
 
 | Env var | Effect |
 | --- | --- |
+| `SWR_FONT_FILE=<path>` | use one TTF for all six `pl:u` shared font slots instead of the system Latin/CJK fallback (bug 43) |
+| `SWR_RUMBLE_GAIN=<0..2>` | scales host motor amplitudes for Switch HD rumble (default 1; bug 44) |
+| (log) `settings: language=N (code), rumble=M` | language index/code and vibration switch applied at startup (bug 43, bug 44) |
 | `SWR_DRAW_SYNC=1` (with `SWR_NO_GLQ=1`) | `glFinish` after every draw, logs each draw and the slow ones |
 | `SWR_NO_TUNE_SITES=1` (when recompiling) | builds without the live settings in the code (widescreen off, the game's own constants) |
 | `SWR_TEST_UI_DUMP=1` | 1.5 s after the F1 settings menu opens, saves the whole window as drawn to `captures/settings_window.ppm` |
@@ -1311,6 +1365,9 @@ Review images are in `_work/save-library/review-2026-11-26` (local only, not com
     turn and in an active minigame (F8 cycles 1x, 2x, 4x; `SWR_SPEED` in section 4 starts at a speed).
 16. Bug 42 with real pads (M22), and a look at the users not seen in play yet: mg1703, mg1408, the board's clap prompt
     and the item window.
+17. Bugs 43 and 44: check Chinese text in game with `language=6` (and try `SWR_FONT_FILE` if a system CJK font is
+    missing), and check vibration in a minigame with a real Xbox/Switch pad, including `rumble=0` and
+    `SWR_RUMBLE_GAIN`. Add SDL2 rumble to `backend_x11.c` if Linux vibration is wanted.
 
 ## 9. Board coverage
 

@@ -31,6 +31,8 @@ Built on **SwitchRecomp by MZ Labs** (AGPL v3), with fixes for this game. See [C
 | Board spaces | render along the paths |
 | Minigame select | roulette over the board (bonus, 1 vs 3, 2 vs 2 and 4-player rounds seen) |
 | Local multiplayer | **done**: each paired controller is its own player (up to 8, Xbox and Switch mixed), in the order they connect; player 1 also has the keyboard |
+| Language / Chinese text | `language=6` displays Chinese using a system CJK font for the game's shared fonts (Windows: SimHei/DengXian/Malgun; Linux: Noto Sans CJK/WenQuanYi) |
+| Controller vibration | Switch HD rumble drives the host pad's motors on Windows through SDL3 or XInput (`Controls/rumble`, on by default) |
 | Widescreen | 16:10, 21:9, 32:9 or the window's shape from the F1 menu (Graphics: Aspect ratio), applied straight away; the HUD keeps its normal shape in the middle. Some scenes show their edge at 32:9 |
 | Button prompts | Follow the active Xbox or Nintendo Switch Pro Controller on Windows OpenGL, including the board turn menu and balloon destination selector. With several players they follow the player who pressed last |
 | Tested on | Confirmed working on NVIDIA graphics (Windows 11, RTX 4060 Ti). **AMD graphics have known compatibility issues:** some Radeon cards (RX 9070, RX 7800 XT on driver 26.11.2) crash about 3 s in; 1.0.5 has a new fix, not yet confirmed on those cards (issue #32), and AMD integrated graphics (Ryzen Z1 Extreme) run but slowly. Intel graphics haven't been tested. Reports are welcome |
@@ -72,8 +74,9 @@ folder by hand works too.
 > `Jamboree_code.dll`; it is built on your PC from your own dump. If yours quarantines it, allow the OpenJamboree
 > folder and press **Build again** in Game files.
 
-- **Settings**: fullscreen, console mode, language, resolution scale, texture filtering, shadows, the FPS limit and
-  counter, the mouse and the button layout, saved to the game's `.ini` (most also change in game with F1).
+- **Settings**: fullscreen, console mode, language (including Chinese), resolution scale, texture filtering, shadows,
+  the FPS limit and counter, the mouse, the button layout and controller vibration, saved to the game's `.ini`
+  (most also change in game with F1).
 - **Tools**: back up your saves, open the saves, game and log, create a desktop shortcut, check for and install
   updates, undo the last update, report a problem. A newer release is also offered at the top right of the start screen.
 - Everything goes into `recompdata/` next to `OpenJamboree.exe`: the unpacked game in `dump/`, and the built game
@@ -160,6 +163,7 @@ likely to want:
 | `show_fps=0` | 1 = FPS counter in the top-left corner (also F1) |
 | `pad_buttons=0` | 1 = Switch button positions on any controller |
 | `multi_controller=1` | 1 = one player per controller, 0 = every controller plays as player 1 |
+| `rumble=1` | 1 = controller vibration (Switch HD rumble mapped to the host pad's motors), 0 = off. `SWR_RUMBLE_GAIN` (0..2) adjusts strength |
 | `key_*` | the hotkeys (see above) |
 | `lsfg=1` | frame generation with your own copy of Lossless Scaling (its `Lossless.dll` is read at run time, never included or copied) |
 | `log=1` | 2 = log everything (for bug reports) |
