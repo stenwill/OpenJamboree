@@ -39,14 +39,11 @@ jobs:
       - name: Build win64/win32 runtime
         run: python3 recompiler/switchrecomp.py --build-runtime --target win64 --backend win32 --cc x86_64-w64-mingw32-gcc
 
-      - name: Build win64/headless runtime
-        run: python3 recompiler/switchrecomp.py --build-runtime --target win64 --backend headless --cc x86_64-w64-mingw32-gcc
-
-      - name: Upload Windows runtimes
+      - name: Upload Windows runtime
         uses: actions/upload-artifact@v4
         with:
-          name: runtime-win64
-          path: recompiler/bin/runtime_win64_*
+          name: runtime-win64-win32
+          path: recompiler/bin/runtime_win64_win32.exe
           if-no-files-found: error
 
   linux:
@@ -74,12 +71,9 @@ jobs:
       - name: Build linux/x11 runtime
         run: python3 recompiler/switchrecomp.py --build-runtime --target linux --backend x11 --cc gcc
 
-      - name: Build linux/headless runtime
-        run: python3 recompiler/switchrecomp.py --build-runtime --target linux --backend headless --cc gcc
-
-      - name: Upload Linux runtimes
+      - name: Upload Linux runtime
         uses: actions/upload-artifact@v4
         with:
-          name: runtime-linux
-          path: recompiler/bin/runtime_linux_*
+          name: runtime-linux-x11
+          path: recompiler/bin/runtime_linux_x11
           if-no-files-found: error

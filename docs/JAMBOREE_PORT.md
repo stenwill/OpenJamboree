@@ -1083,7 +1083,7 @@ Keyboard (runtime defaults): arrows = D-pad, WASD = left stick, X/Space = A, Z =
 | Env var | Effect |
 | --- | --- |
 | `SWR_FONT_FILE=<path>` | use one TTF for all six `pl:u` shared font slots instead of the system Latin/CJK fallback (bug 43) |
-| `SWR_RUMBLE_GAIN=<0..2>` | scales host motor amplitudes for Switch HD rumble (default 1; bug 44) |
+| `SWR_RUMBLE_GAIN=<0..2>` | scales host motor amplitudes for Switch HD rumble (default 1; bug 44). The game's effects are often faint (low-band amplitudes around 0.04-0.12), so try `1.5` or `2` if you barely feel them |
 | (log) `settings: language=N (code), rumble=M` | language index/code and vibration switch applied at startup (bug 43, bug 44) |
 | `SWR_DRAW_SYNC=1` (with `SWR_NO_GLQ=1`) | `glFinish` after every draw, logs each draw and the slow ones |
 | `SWR_NO_TUNE_SITES=1` (when recompiling) | builds without the live settings in the code (widescreen off, the game's own constants) |
